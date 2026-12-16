@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#10233c"><title>Career Agent</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:16px system-ui,sans-serif;background:#f3f5f9;color:#10233c}main{max-width:720px;margin:auto;padding:20px 16px 48px}h1{font-size:27px;margin:8px 0}h2{font-size:19px}p{line-height:1.45}section,article{background:#fff;padding:16px;border-radius:14px;margin:12px 0;border:1px solid #dce2ec}button,input{font:inherit;min-height:46px;border-radius:9px;padding:10px 12px}input{width:100%;border:1px solid #b5bfce;margin:8px 0}button{border:0;background:#184c8c;color:white;font-weight:600;margin:5px 5px 5px 0}button:disabled{opacity:.45}button.secondary{background:#e9edf4;color:#10233c}button.approve{background:#176348;width:100%}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;background:#eef2f7;border-radius:8px;padding:12px;max-height:460px;overflow:auto}small{color:#536176}#message{white-space:pre-wrap;overflow-wrap:anywhere}article strong{display:block;margin-bottom:7px}.hidden{display:none}
+</style></head><body><main><h1>Career Agent</h1><p>Controle seu executor local pelo celular. Nenhuma candidatura é enviada sem revisão e aprovação do plano.</p>
+<section id="login"><label for="token">Chave privada do executor</label><input type="password" id="token" autocomplete="off" spellcheck="false"><button id="connect">Conectar</button></section>
+<section id="controls" class="hidden"><button id="refresh">Atualizar fila</button><button id="disconnect" class="secondary">Sair</button><p id="message" role="status"></p></section>
+<section id="intake" class="hidden"><h2>Adicionar vaga</h2><label for="jobTitle">Título</label><input id="jobTitle" maxlength="100" placeholder="Empresa — cargo"><label for="jobUrl">Link HTTPS</label><input id="jobUrl" type="url" placeholder="https://..."><button id="queue">Adicionar à fila</button><h2>Currículos</h2><input id="cv" type="file" accept=".pdf,.docx"><button id="upload">Enviar currículo</button><button id="resumes" class="secondary">Ver arquivos</button><p id="files" role="status"></p></section><div id="jobs"></div><section id="review" class="hidden"><h2 id="reviewTitle">Revisar tarefa</h2><p>Verifique endereços, ações, campos e arquivo antes de aprovar. Um clique final pode transmitir uma candidatura.</p><pre id="plan"></pre><button id="approve" class="approve">Aprovar e executar</button><button id="cancel" class="secondary">Fechar</button></section>
+<section id="result" class="hidden"><h2>Resultado da execução</h2><pre id="output"></pre><button id="closeResult" class="secondary">Fechar</button></section></main>
+<script>
+"use strict";
+const el=id=>document.getElementById(id);
+let token="", selected=null, timer=null, generation=0;
+const labels={pending:"Aguardando",started:"Em execução",completed:"Executado — confira o recibo",failed:"Falhou",human_action_required:"Intervenção humana necessária",uncertain_check_portal:"Incerto — confira o portal"};
+async function api(path, options={}){
+ const response=await fetch(path,{...options,cache:"no-store",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json",...(options.headers||{})}});
+ if(!response.ok){let error;try{error=(await response.json()).detail}catch{}throw new Error(typeof error==="string"?error:"Falha de conexão ("+response.status+")")}
+ return response.json();
+}
+function say(s){el("message").textContent=s}
+function button(text, fn, disabled=false){const b=document.createElement("button");b.textContent=text;b.disabled=disabled;b.addEventListener("click",fn);return b}
+async function refresh(){
+ const current=generation;
+ try{
+  const jobs=await api("/api/jobs");if(current!==generation||!token)return;
+  el("login").classList.add("hidden");el("controls").classList.remove("hidden");el("intake").classList.remove("hidden");
+  const container=el("jobs");container.replaceChildren();
+  for(const job of jobs){
+   const card=document.createElement("article"),title=document.createElement("strong"),state=document.createElement("p");
+   title.textContent="#"+job.number+" "+job.title.replace("[career-agent] ","");state.textContent=labels[job.status]||job.status;
+   card.append(title,state,button("Revisar",()=>review(job.number),job.status!=="pending"),button("Resultado",()=>result(job.number),job.status==="pending"||job.status==="started"));
+   container.append(card);
+  }
+  say(jobs.length+" tarefa(s) na fila.");
+  clearTimeout(timer);if(jobs.some(j=>j.status==="started"))timer=setTimeout(refresh,5000);
+ }catch(e){if(current!==generation)return;say(e.message);el("controls").classList.remove("hidden")}
+}
+async function review(n){try{
+ const data=await api("/api/jobs/"+n+"/preview");if(!token)return;
+ selected={number:n,digest:data.plan.digest};
+ el("reviewTitle").textContent=data.title;el("plan").textContent=JSON.stringify(data.ordered_steps,null,2);
+ el("review").classList.remove("hidden");el("review").scrollIntoView();el("approve").disabled=false;
+}catch(e){say(e.message)}}
+async function result(n){try{const data=await api("/api/jobs/"+n+"/result");if(!token)return;el("output").textContent=JSON.stringify(data,null,2);el("result").classList.remove("hidden");el("result").scrollIntoView()}catch(e){say(e.message)}}
+el("connect").onclick=()=>{generation++;token=el("token").value.trim();el("token").value="";refresh()};
+el("refresh").onclick=refresh;
+el("disconnect").onclick=()=>{generation++;token="";selected=null;clearTimeout(timer);el("jobs").replaceChildren();el("output").textContent="";el("plan").textContent="";for(const id of ["controls","review","result","intake"])el(id).classList.add("hidden");el("login").classList.remove("hidden")};
+el("approve").onclick=async()=>{if(!selected)return;el("approve").disabled=true;try{await api("/api/jobs/"+selected.number+"/execute",{method:"POST",body:JSON.stringify({digest:selected.digest})});selected=null;el("review").classList.add("hidden");await refresh()}catch(e){say(e.message);el("approve").disabled=false}};
+el("queue").onclick=async()=>{try{await api("/api/jobs/inspect",{method:"POST",body:JSON.stringify({title:el("jobTitle").value,url:el("jobUrl").value})});el("jobTitle").value="";el("jobUrl").value="";await refresh()}catch(e){say(e.message)}};
+el("resumes").onclick=async()=>{try{el("files").textContent=(await api("/api/resumes")).join(", ")||"Nenhum currículo"}catch(e){say(e.message)}};
+el("upload").onclick=async()=>{const f=el("cv").files[0];if(!f){say("Selecione um currículo.");return}try{const name=f.name.normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^A-Za-z0-9_.-]/g,"_");const data=await api("/api/resumes/"+encodeURIComponent(name),{method:"PUT",headers:{"Content-Type":"application/octet-stream"},body:f});el("files").textContent="Arquivo salvo: "+data.filename;el("cv").value=""}catch(e){say(e.message)}};
+el("cancel").onclick=()=>{selected=null;el("review").classList.add("hidden")};el("closeResult").onclick=()=>{el("output").textContent="";el("result").classList.add("hidden")};
+</script></body></html>
