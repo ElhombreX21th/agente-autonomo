@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import re
 import threading
+import zipfile
+from io import BytesIO
 from typing import Any
 from urllib.parse import urlparse
 
@@ -76,6 +78,36 @@ def queue_inspection(url: str, title: str):
     return {"issue_url": result, "status": "pending_mobile_approval"}
 
 
+class InspectionInput(BaseModel):
+    url: str = Field(min_length=1, max_length=3000)
+    title: str = Field(min_length=1, max_length=100)
+
+
+def resume_root() -> Path:
+    value = os.environ.get("AGENT_RESUME_DIR", "")
+    if not value:
+        raise HTTPException(503, "Configure the private resume directory on the PC")
+    root = Path(value).resolve()
+    if not root.is_dir():
+        raise HTTPException(503, "Resume directory is unavailable")
+    return root
+
+
+def safe_resume_name(name: str) -> bool:
+    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.(?:pdf|docx)", name, re.IGNORECASE))
+
+
+def valid_resume_bytes(name: str, data: bytes) -> bool:
+    if name.lower().endswith(".pdf"):
+        return data.startswith(b"%PDF-")
+    try:
+        with zipfile.ZipFile(BytesIO(data)) as archive:
+            names = set(archive.namelist())
+            return {"[Content_Types].xml", "word/document.xml"} <= names
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
 class ApprovalInput(BaseModel):
     digest: str = Field(pattern=r"^[0-9a-f]{64}$")
 
@@ -128,6 +160,36 @@ def create_app():
     @app.get("/api/jobs")
     def jobs():
         return list_jobs()
+
+    @app.post("/api/jobs/inspect", status_code=201)
+    def create_inspection(data: InspectionInput):
+        return queue_inspection(data.url, data.title)
+
+    @app.get("/api/resumes")
+    def resumes():
+        return sorted(p.name for p in resume_root().iterdir()
+                      if safe_resume_name(p.name) and p.is_file() and not p.is_symlink())
+
+    @app.put("/api/resumes/{filename}", status_code=201)
+    async def upload_resume(filename: str, request: Request):
+        if not safe_resume_name(filename):
+            raise HTTPException(422, "Use a simple PDF or DOCX filename")
+        maximum = 10 * 1024 * 1024
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > maximum:
+                raise HTTPException(413, "Maximum resume size is 10 MB")
+            data.extend(chunk)
+        raw = bytes(data)
+        if not valid_resume_bytes(filename, raw):
+            raise HTTPException(422, "Invalid PDF or DOCX document")
+        target = resume_root() / filename
+        try:
+            with target.open("xb") as stream:
+                stream.write(raw)
+        except FileExistsError:
+            raise HTTPException(409, "File exists; choose a different filename")
+        return {"filename": filename, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
 
     @app.get("/api/jobs/{number}/preview")
     def job_preview(number: int):
