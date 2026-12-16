@@ -18,6 +18,8 @@ class BrowserStep(BaseModel):
     action: Literal[
         "goto",
         "fill",
+        "upload",
+        "inspect",
         "click",
         "select",
         "check",
@@ -42,6 +44,15 @@ class BrowserStep(BaseModel):
                 raise ValueError(
                     f"{self.action} requires a selector and exactly one value source"
                 )
+        elif self.action == "upload":
+            if not self.selector or not self.value or self.secret_env:
+                raise ValueError("upload requires a selector and local resume filename")
+            import re
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.(?:pdf|docx)", self.value, re.IGNORECASE):
+                raise ValueError("upload requires a PDF/DOCX basename, not a path")
+        elif self.action == "inspect":
+            if self.selector or self.value is not None or self.secret_env:
+                raise ValueError("inspect accepts no selector or value")
         elif self.action in {"click", "check", "wait_for", "extract", "logout"}:
             if not self.selector or self.value is not None or self.secret_env:
                 raise ValueError(f"{self.action} requires only a selector")
@@ -115,7 +126,7 @@ class BrowserWorkflow(BaseModel):
     def preview(self) -> dict[str, Any]:
         writes = []
         for index, step in enumerate(self.steps):
-            if step.action in {"fill", "select", "check", "click", "logout"}:
+            if step.action in {"fill", "select", "check", "click", "logout", "upload"}:
                 writes.append(
                     {
                         "step": index + 1,
